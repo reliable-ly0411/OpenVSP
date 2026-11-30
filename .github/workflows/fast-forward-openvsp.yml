@@ -1,0 +1,47 @@
+name: Fast-forward OpenVSP mirror
+on:
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: fast-forward-openvsp-main
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'reliable-ly0411/OpenVSP' && github.ref == 'refs/heads/sync-control'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fast-forward the mirror only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=reliable-ly0411/OpenVSP
+          upstream=OpenVSP/OpenVSP
+          test "$GITHUB_REPOSITORY" = "$repo"
+          test "$GITHUB_REF" = refs/heads/sync-control
+          current=$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
+          target=$(gh api "repos/$upstream/git/ref/heads/main" --jq .object.sha)
+          [[ $current =~ ^[a-f0-9]{40}$ && $target =~ ^[a-f0-9]{40}$ ]]
+          if [[ $current == "$target" ]]; then
+            echo "Already synchronized: $current"
+            exit 0
+          fi
+          proof=$(gh api "repos/$repo/compare/$current...OpenVSP:$target?per_page=1" \
+            --jq '[.status, .behind_by, .merge_base_commit.sha, .base_commit.sha] | @tsv')
+          IFS=$'\t' read -r status behind merge_base base <<< "$proof"
+          if [[ $status != ahead || $behind != 0 || $merge_base != "$current" || $base != "$current" ]]; then
+            echo "::error::Refusing a non-fast-forward update from $current to $target"
+            exit 1
+          fi
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$current"
+          test "$(gh api "repos/$upstream/git/ref/heads/main" --jq .object.sha)" = "$target"
+          actual=$(gh api --method PATCH "repos/$repo/git/refs/heads/main" \
+            -f sha="$target" -F force=false --jq .object.sha)
+          test "$actual" = "$target"
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$target"
+          echo "Fast-forwarded $current -> $target"
